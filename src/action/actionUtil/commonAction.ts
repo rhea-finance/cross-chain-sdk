@@ -7,6 +7,15 @@ import {
 } from "../../view";
 import { TOKEN_STORAGE_DEPOSIT_READ } from "../../config/constantConfig";
 
+/**
+ * Asks for a quote and, unless `dry`, a deposit address.
+ *
+ * When `customRecipientMsg` names wallets (supply, repay, creating an MCA),
+ * `recipient` is checked first: an MCA must list those wallets itself, and the
+ * Account Manager only accepts wallets that have no MCA yet. A recipient that
+ * fails returns `quoteStatus: "error"` with an `errorCode` and no deposit
+ * address. See `assertLendingRecipientAllowed`.
+ */
 export async function intentsQuotation({
   originAsset,
   destinationAsset,

@@ -120,8 +120,8 @@ import {
   getNearValuesPaged,
   getZcashCreateMcaDepositAddress,
   getZcashResponseDataByAddress,
-} from "@rhea-finance/cIChainross-chain-sdk";
-import type { , IWallet } from "@rhea-finance/cross-chain-sdk";
+} from "@rhea-finance/cross-chain-sdk";
+import type { IChain, IWallet } from "@rhea-finance/cross-chain-sdk";
 
 // Get MCA by wallet - query multi-chain account based on logged-in wallet
 // Parameters:
@@ -131,12 +131,15 @@ import type { , IWallet } from "@rhea-finance/cross-chain-sdk";
 //     - solana: Account ID (e.g., "ABC123...")
 //     - btc: Public key (e.g., "02abc123...")
 //     - zcash: Public identity key
+// Returns null when the wallet has no MCA. Throws when the lookup fails or when
+// the MCA does not list the wallet itself - see "Wallet binding checks" below.
 const mcaId: string | null = await getMcaByWallet({
   chain: "evm" as IChain,
   identityKey: "0x1234...",
 });
 
-// Get list wallets by MCA - query all wallets bound to a multi-chain account
+// Get list wallets by MCA - the wallets the Account Manager has on record for
+// a multi-chain account. Use getMcaWallets for the list the MCA keeps itself.
 const wallets: IWallet[] = await getListWalletsByMca(mcaId);
 
 // Get create MCA fee - get creation fee for a specific asset
@@ -158,11 +161,90 @@ const zcashDepositAddress: string = await getZcashCreateMcaDepositAddress("multi
 const zcashData = await getZcashResponseDataByAddress(address);
 ```
 
+### Wallet binding checks
+
+The Account Manager records which MCA a wallet belongs to, but the list an MCA
+keeps itself (`get_wallets`) is the one that is written only after the wallet's
+signature has been verified. The Account Manager can therefore name an MCA that
+the wallet does not control, and an MCA keeps the funds it receives for such a
+wallet. The SDK only trusts an MCA for a wallet when the MCA lists that wallet.
+
+`getMcaByWallet` has three outcomes, and they must be handled separately:
+
+```typescript
+import {
+  getMcaByWallet,
+  isMcaBindingMismatchError,
+} from "@rhea-finance/cross-chain-sdk";
+
+try {
+  const mcaId = await getMcaByWallet({ chain, identityKey });
+  if (mcaId) {
+    // The wallet has this MCA, and the MCA lists the wallet.
+  } else {
+    // The wallet has no MCA: it may create one.
+  }
+} catch (error) {
+  if (isMcaBindingMismatchError(error)) {
+    // error.mca does not list the wallet. Do not deposit to it, and do not
+    // offer to create an MCA or to bind this wallet. Warn the user.
+  } else {
+    // The lookup could not be completed. This is not "no MCA": retry.
+  }
+}
+```
+
+The quote functions (`intentsQuotation`, `getSupplyDepositData`,
+`fetchIntentsQuotation`, `fetchIntentsCreateOrder`) apply the same rule before
+a deposit address is requested. Whenever `customRecipientMsg` names wallets:
+
+- sent to an MCA (supply, repay), the MCA must list every one of them;
+- sent to the Account Manager (creating an MCA), none of them may have an MCA.
+
+A recipient that fails returns `quoteStatus: "error"` without a deposit
+address, and an `errorCode`:
+
+| `errorCode` | Meaning |
+| --- | --- |
+| `MCA_BINDING_MISMATCH` | The wallet is recorded under an MCA that does not list it. Warn the user; nothing should be sent. |
+| `MCA_WALLET_ALREADY_BOUND` | The wallet already has an MCA, so it cannot create another one. |
+| `MCA_BINDING_UNVERIFIED` | The wallets could not be read (RPC failure, or the recipient is not an MCA). Retry. |
+
+```typescript
+import {
+  getMcaWallets,
+  isWalletListedByMca,
+  assertWalletUnbound,
+  assertLendingRecipientAllowed,
+  format_wallet,
+} from "@rhea-finance/cross-chain-sdk";
+
+const w = format_wallet({ chain, identityKey });
+
+// The wallets an MCA lists itself
+const ownWallets = await getMcaWallets(mcaId);
+
+// Whether an MCA lists a wallet. Check any MCA id that did not come from
+// getMcaByWallet in this session before using it: a cached id, or the mca_id
+// returned by getZcashResponseDataByAddress.
+const listed: boolean = await isWalletListedByMca({ mca: mcaId, wallet: w });
+
+// Throws unless the wallet has no MCA yet. Run it before asking the user to
+// sign for creating an MCA or for being added to one.
+await assertWalletUnbound(w);
+
+// The check the quote functions run. Call it yourself before a transfer that
+// does not go through a quote, such as an ft_transfer_call made on NEAR.
+await assertLendingRecipientAllowed({ recipient: mcaId, customRecipientMsg });
+```
+
 ## Operations
 
 ### Create Multi-chain Account (MCA)
 
-The following steps describe how to create a multi-chain account:
+The following steps describe how to create a multi-chain account. Every wallet
+in the list must have no MCA yet: the quote in step 5 is refused otherwise
+(see [Wallet binding checks](#wallet-binding-checks)).
 
 ```typescript
 import type {
@@ -282,6 +364,10 @@ const data: IDataByAddressResponse | undefined =
 
 ### Cross-chain Supply
 
+The quote is refused, and no deposit address returned, unless `recipient` lists
+the wallet in `customRecipientMsg` (see
+[Wallet binding checks](#wallet-binding-checks)). The same holds for repay.
+
 ```typescript
 import {
   getSupplyCustomRecipientMsg,
@@ -334,6 +420,8 @@ const result = await getSupplyDepositData({
 });
 
 // Transfer to depositAddress to complete Supply
+// When recipient does not list the wallet, result.quoteStatus is "error",
+// result.errorCode says why and result.depositAddress is empty.
 const depositAddress = result.depositAddress;
 // result also contains quoteResult's full quote data
 
@@ -528,6 +616,8 @@ const signature_new_wallet = await sign_message({
 });
 
 // Step 3: Prepare add wallet business data
+// Throws when the new wallet already has an MCA, or is recorded under one it
+// does not control (see "Wallet binding checks").
 // Parameters:
 //   mca: Multi-chain account ID
 //   w: Wallet to add (formatted using format_wallet)
@@ -1107,6 +1197,12 @@ if (
 ### Views
 
 - `batchViews` - Batch query views (account, assets, config, etc.)
+- `getMcaByWallet` - Get the MCA of a wallet, verified against the MCA's own wallet list
+- `getMcaWallets` - Get the wallets an MCA lists itself
+- `getListWalletsByMca` - Get the wallets the Account Manager has on record for an MCA
+- `isWalletListedByMca` - Check whether an MCA lists a wallet
+- `assertWalletUnbound` - Require that a wallet has no MCA yet
+- `assertLendingRecipientAllowed` - Require that a recipient may be used with the wallets in a recipient message
 - `getAssets` - Get asset list
 - `getPrices` - Get price information
 - `getBalance` - Get balance

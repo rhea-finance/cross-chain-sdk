@@ -1,6 +1,12 @@
 import { get_nonce_deadline } from "../utils/chainsUtil";
 import { IBusiness, IWallet } from "../types/index";
+import { assertWalletUnbound } from "../view/am";
 
+/**
+ * Throws when `w` already belongs to an MCA, or is recorded under one it does
+ * not control: it cannot be added, and the gas payment would be spent on a
+ * request that fails. See `assertWalletUnbound`.
+ */
 export async function prepareBusinessDataOnAddWallet({
   mca,
   w,
@@ -14,6 +20,7 @@ export async function prepareBusinessDataOnAddWallet({
   w: IWallet;
   signature_w: string;
 }) {
+  await assertWalletUnbound(w);
   const { nonce, deadline } = await get_nonce_deadline({ accountId: mca });
   const businessMap: IBusiness = {
     nonce,
