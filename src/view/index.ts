@@ -1,4 +1,6 @@
 export * from "./am";
+export * from "./mcaBinding";
+export * from "./recipientGuard";
 export * from "./batch-views";
 export * from "./get-booster-tokens";
 export * from "./get-prices";

@@ -10,6 +10,11 @@ import {
   QuotationParams,
 } from "../types/index";
 import { bignumber } from "mathjs";
+import { assertLendingRecipientAllowed } from "./recipientGuard";
+import {
+  MCA_BINDING_UNVERIFIED_MESSAGE,
+  getMcaBindingErrorCode,
+} from "./mcaBinding";
 
 function getNearRuntimeUrls() {
   return {
@@ -303,7 +308,47 @@ function normalizeIntentsQuoteResponse(response: any): IIntentsQuoteResult {
   };
 }
 
+// The refusal for a recipient that must not be used with the wallets named in
+// the recipient message, or null when it passed. Checked on the request as it
+// is sent, so that a recipient or message set through `extraParams` is covered.
+async function refuseUnsafeRecipient(
+  params: QuotationParams
+): Promise<IIntentsQuoteResult | null> {
+  const request: Record<string, unknown> = buildIntentsQuoteRequest(params);
+  const { recipient, customRecipientMsg } = request;
+  try {
+    await assertLendingRecipientAllowed({
+      recipient: typeof recipient === "string" ? recipient : "",
+      customRecipientMsg:
+        customRecipientMsg == null || typeof customRecipientMsg === "string"
+          ? customRecipientMsg
+          : JSON.stringify(customRecipientMsg),
+    });
+    return null;
+  } catch (error: any) {
+    return {
+      quoteStatus: "error",
+      message: error?.message || MCA_BINDING_UNVERIFIED_MESSAGE,
+      errorCode: getMcaBindingErrorCode(error),
+    };
+  }
+}
+
+/**
+ * A quote whose recipient message names wallets is only requested when the
+ * recipient may be used with them (see `assertLendingRecipientAllowed`).
+ * Otherwise the result is an error carrying an `errorCode`, and no deposit
+ * address is produced.
+ */
 export async function fetchIntentsQuotation(
+  params: QuotationParams
+): Promise<IIntentsQuoteResult> {
+  const refusal = await refuseUnsafeRecipient(params);
+  if (refusal) return refusal;
+  return requestIntentsQuotation(params);
+}
+
+async function requestIntentsQuotation(
   params: QuotationParams
 ): Promise<IIntentsQuoteResult> {
   try {
@@ -332,9 +377,12 @@ export async function fetchIntentsQuotation(
   }
 }
 
+/** Refuses an unsafe recipient the same way `fetchIntentsQuotation` does. */
 export async function fetchIntentsCreateOrder(
   params: QuotationParams
 ): Promise<IIntentsQuoteResult> {
+  const refusal = await refuseUnsafeRecipient(params);
+  if (refusal) return refusal;
   try {
     const res_params = buildIntentsQuoteRequest(params);
     const intentsOrderApiUrl = getIntentsOrderApiUrl();
@@ -354,9 +402,9 @@ export async function fetchIntentsCreateOrder(
       return normalizedResponse;
     }
 
-    return fetchIntentsQuotation(params);
+    return requestIntentsQuotation(params);
   } catch (error: any) {
-    return fetchIntentsQuotation(params);
+    return requestIntentsQuotation(params);
   }
 }
 

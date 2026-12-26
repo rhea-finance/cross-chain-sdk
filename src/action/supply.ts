@@ -38,7 +38,16 @@ export async function getSupplyDepositData({
   refundTo: string;
   recipient: string;
 }): Promise<IIntentsQuoteResult & { depositAddress: string }> {
-  const w = format_wallet({ chain, identityKey }) as IWallet;
+  const w = format_wallet({ chain, identityKey });
+  if (!w) {
+    return {
+      quoteStatus: "error",
+      message: `Unsupported chain: ${chain}`,
+      depositAddress: "",
+    };
+  }
+  // The quote is refused, and no deposit address returned, unless `recipient`
+  // lists this wallet among its own.
   const customRecipientMsg = getSupplyCustomRecipientMsg({
     useAsCollateral,
     w,
