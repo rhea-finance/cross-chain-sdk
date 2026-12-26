@@ -1,6 +1,6 @@
 {
   "name": "@rhea-finance/cross-chain-sdk",
-  "version": "0.1.22",
+  "version": "0.1.23",
   "description": "Cross-chain lending SDK",
   "packageManager": "pnpm@10.33.4",
   "type": "module",
