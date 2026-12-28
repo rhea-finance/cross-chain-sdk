@@ -46,8 +46,6 @@ export async function getSupplyDepositData({
       depositAddress: "",
     };
   }
-  // The quote is refused, and no deposit address returned, unless `recipient`
-  // lists this wallet among its own.
   const customRecipientMsg = getSupplyCustomRecipientMsg({
     useAsCollateral,
     w,

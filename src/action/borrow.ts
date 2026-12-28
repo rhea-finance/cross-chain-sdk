@@ -18,6 +18,7 @@ import {
   query_account_register_token_tx,
   query_intents_tansfer_txs,
 } from "./actionUtil/commonTx";
+import { assertNoAccountManagerCall } from "./actionUtil/businessGuard";
 
 export async function prepareBusinessDataOnBorrow({
   mca,
@@ -38,7 +39,8 @@ export async function prepareBusinessDataOnBorrow({
   amountBurrow: string;
   amountToken: string;
   config: IConfig;
-  simpleWithdrawData: ISimpleWithdraw;
+  /** Pays the relayer. Leave it out when a NEAR wallet sends the business. */
+  simpleWithdrawData?: ISimpleWithdraw | null;
 }) {
   const enable_pyth_oracle = config.enable_pyth_oracle;
   const logicContractId = config_near.LOGIC_CONTRACT_NAME;
@@ -121,6 +123,7 @@ export async function prepareBusinessDataOnBorrow({
       ...intents_tansfer_txs,
     ],
   };
+  assertNoAccountManagerCall(businessMap, mca);
   return {
     businessMap,
     quoteResult,

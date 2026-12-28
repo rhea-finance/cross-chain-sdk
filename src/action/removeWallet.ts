@@ -1,5 +1,6 @@
 import { get_nonce_deadline } from "../utils/chainsUtil";
 import { IBusiness, IWallet } from "../types/index";
+import { get_gas_payment_tx } from "./actionUtil/commonTx";
 
 export async function prepareBusinessDataOnRemoveWallet({
   mca,
@@ -8,8 +9,9 @@ export async function prepareBusinessDataOnRemoveWallet({
   gas_token_amount,
 }: {
   mca: string;
-  gas_token_id: string;
-  gas_token_amount: string;
+  /** Pays the relayer. Leave both out when a NEAR wallet sends the business. */
+  gas_token_id?: string;
+  gas_token_amount?: string;
   w: IWallet;
 }) {
   const { nonce, deadline } = await get_nonce_deadline({ accountId: mca });
@@ -17,12 +19,7 @@ export async function prepareBusinessDataOnRemoveWallet({
     nonce,
     deadline,
     tx_requests: [
-      {
-        GasPayment: {
-          token_id: gas_token_id,
-          amount: gas_token_amount,
-        },
-      },
+      ...get_gas_payment_tx({ gas_token_id, gas_token_amount }),
       {
         RemoveWallet: w,
       },

@@ -1,47 +1,38 @@
 import { config_near } from "../config";
-import { view_on_near } from "../chains";
+import { query_on_near, view_on_near } from "../chains";
 import { format_wallet } from "../utils/chainsUtil";
 import { IChain, IWallet } from "../types/chains";
 import {
   IMcaWalletEntry,
-  McaBindingMismatchError,
-  McaBindingUnverifiedError,
-  McaWalletAlreadyBoundError,
   findWalletNotListedByMca,
   isMcaWalletEntry,
 } from "./mcaBinding";
 
-/**
- * The MCA the Account Manager maps the wallet to, as it is recorded there.
- *
- * `view_on_near` answers a failed contract call with an empty value instead of
- * throwing, which is indistinguishable from "no MCA" for a caller that only
- * tests the result. The two are told apart here: null means the Account
- * Manager has no MCA for the wallet, anything unreadable throws.
- */
-async function getRegisteredMcaByWallet(
-  wallet: IMcaWalletEntry
-): Promise<string | null> {
+export async function getMcaByWallet({
+  chain,
+  identityKey,
+}: {
+  chain: IChain;
+  identityKey: string;
+}) {
+  const w = format_wallet({
+    chain,
+    identityKey,
+  });
   const res = await view_on_near({
     contractId: config_near.AM_CONTRACT,
     methodName: "get_mca_by_wallet",
     args: {
-      wallet,
+      wallet: w,
     },
   });
-  if (res === null) return null;
-  if (typeof res === "string" && res) return res;
-  throw new McaBindingUnverifiedError(
-    "Unable to read the cross-chain account of the wallet"
-  );
+  return res;
 }
 
 /**
- * The wallets an MCA lists itself (its `get_wallets`).
- *
- * This list is the authority on who controls the MCA: a wallet is only added
- * to it after its signature has been checked. `getListWalletsByMca` returns
- * what the Account Manager has on record for the MCA instead.
+ * The wallets an MCA lists itself (its `get_wallets`). `getListWalletsByMca`
+ * returns what the Account Manager has on record for the MCA instead.
+ * Throws when the list cannot be read.
  */
 export async function getMcaWallets(mca: string): Promise<IMcaWalletEntry[]> {
   const res = await view_on_near({
@@ -49,38 +40,17 @@ export async function getMcaWallets(mca: string): Promise<IMcaWalletEntry[]> {
     methodName: "get_wallets",
   });
   if (!Array.isArray(res))
-    throw new McaBindingUnverifiedError(
+    throw new Error(
       `Unable to read the wallets of ${mca || "the cross-chain account"}`
     );
   return res;
 }
 
-function requireWalletEntry(wallet: unknown): IMcaWalletEntry {
-  if (!isMcaWalletEntry(wallet))
-    throw new McaBindingUnverifiedError("The wallet to check is not valid");
-  return wallet;
-}
-
 /**
- * Throws `McaBindingMismatchError` unless `mca` lists every one of `wallets`
- * among its own, and `McaBindingUnverifiedError` when that cannot be read.
+ * Whether `mca` lists `wallet` (as `format_wallet` returns it) among its own.
+ * Checks an MCA id that did not come from `getMcaByWallet`, such as the
+ * `mca_id` returned by `getZcashResponseDataByAddress`.
  */
-export async function assertMcaListsWallets({
-  mca,
-  wallets,
-}: {
-  mca: string;
-  wallets: unknown[];
-}): Promise<void> {
-  const missing = await findWalletNotListedByMca({
-    mca,
-    wallets: wallets.map(requireWalletEntry),
-    readWallets: getMcaWallets,
-  });
-  if (missing) throw new McaBindingMismatchError({ wallet: missing, mca });
-}
-
-/** Whether `mca` lists `wallet` (as `format_wallet` returns it) among its own. */
 export async function isWalletListedByMca({
   mca,
   wallet,
@@ -88,64 +58,14 @@ export async function isWalletListedByMca({
   mca: string;
   wallet: IWallet | IMcaWalletEntry;
 }): Promise<boolean> {
+  if (!isMcaWalletEntry(wallet))
+    throw new Error("The wallet to check is not valid");
   const missing = await findWalletNotListedByMca({
     mca,
-    wallets: [requireWalletEntry(wallet)],
+    wallets: [wallet],
     readWallets: getMcaWallets,
   });
   return !missing;
-}
-
-/**
- * The MCA of a wallet given as `format_wallet` returns it, or null when it has
- * none. See `getMcaByWallet`.
- */
-export async function resolveMcaByWallet(
-  wallet: IWallet | IMcaWalletEntry
-): Promise<string | null> {
-  const entry = requireWalletEntry(wallet);
-  const mca = await getRegisteredMcaByWallet(entry);
-  if (!mca) return null;
-  await assertMcaListsWallets({ mca, wallets: [entry] });
-  return mca;
-}
-
-/**
- * The MCA of a wallet, or null when it has none.
- *
- * The Account Manager's answer is only returned when that MCA lists the wallet
- * itself. When it does not, `McaBindingMismatchError` is thrown: the wallet
- * was recorded under an MCA it does not control, and funds sent there with it
- * would be lost. A lookup that could not be completed throws as well and must
- * not be read as "no MCA".
- */
-export async function getMcaByWallet({
-  chain,
-  identityKey,
-}: {
-  chain: IChain;
-  identityKey: string;
-}): Promise<string | null> {
-  const w = format_wallet({
-    chain,
-    identityKey,
-  });
-  if (!w) throw new Error(`Unsupported chain: ${chain}`);
-  return resolveMcaByWallet(w);
-}
-
-/**
- * Throws unless the wallet belongs to no MCA yet, which it must before it
- * creates one or is added to one: `McaWalletAlreadyBoundError` when it has an
- * MCA, `McaBindingMismatchError` when it is recorded under one it does not
- * control, `McaBindingUnverifiedError` when this could not be read.
- */
-export async function assertWalletUnbound(
-  wallet: IWallet | IMcaWalletEntry
-): Promise<void> {
-  const entry = requireWalletEntry(wallet);
-  const mca = await resolveMcaByWallet(entry);
-  if (mca) throw new McaWalletAlreadyBoundError({ wallet: entry, mca });
 }
 
 /** The wallets the Account Manager has on record for an MCA. */
@@ -158,6 +78,61 @@ export async function getListWalletsByMca(mca: string) {
     },
   });
   return res;
+}
+
+/**
+ * The code hash the Account Manager deploys MCAs with now, or null when it
+ * cannot be read.
+ */
+export async function getLatestMcaWasmCodeHash(): Promise<string | null> {
+  const hash = await view_on_near({
+    contractId: config_near.AM_CONTRACT,
+    methodName: "get_latest_mca_wasm_code_hash",
+  });
+  return typeof hash === "string" ? hash.trim() || null : null;
+}
+
+/** The hash of the code an MCA runs, or null when it has no contract. */
+export async function getMcaContractHash(mca: string): Promise<string | null> {
+  const state = await query_on_near<{
+    block_hash: string;
+    code_hash: string;
+    global_contract_hash?: string | null;
+    global_contract_account_id?: string | null;
+  }>({
+    request_type: "view_account",
+    finality: "final",
+    account_id: mca,
+  });
+  // A global contract referenced by hash leaves the local code hash empty.
+  if (state.global_contract_hash) return state.global_contract_hash;
+  if (state.global_contract_account_id) {
+    const code = await query_on_near<{ hash: string }>({
+      request_type: "view_code",
+      block_id: state.block_hash,
+      account_id: mca,
+    });
+    return code.hash;
+  }
+  return state.code_hash === "11111111111111111111111111111111"
+    ? null
+    : state.code_hash;
+}
+
+/**
+ * Whether the MCA runs older code than the Account Manager deploys now.
+ *
+ * The Account Manager only adds a wallet to an MCA on the latest code, so an
+ * MCA for which this is true has to be upgraded first (see
+ * `prepareBusinessDataOnUpgradeMca`). False when either hash cannot be read:
+ * the contract still refuses an old MCA.
+ */
+export async function isMcaUpgradeRequired(mca: string): Promise<boolean> {
+  const [contractHash, latestHash] = await Promise.all([
+    getMcaContractHash(mca),
+    getLatestMcaWasmCodeHash(),
+  ]);
+  return !!contractHash && !!latestHash && contractHash !== latestHash;
 }
 
 export async function getCreateMcaFee(token_id: string) {
