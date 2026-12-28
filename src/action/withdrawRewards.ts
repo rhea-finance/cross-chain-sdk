@@ -20,6 +20,7 @@ import {
   swap_tx_query,
   query_intents_tansfer_txs,
 } from "./actionUtil/commonTx";
+import { assertNoAccountManagerCall } from "./actionUtil/businessGuard";
 
 export async function prepareBusinessDataOnWithdrawRewards({
   mca,
@@ -193,6 +194,9 @@ export async function prepareBusinessDataOnWithdrawRewards({
         ...intents_tansfer_txs, // gas 20
       ],
     };
+
+    assertNoAccountManagerCall(businessMap, mca);
+    assertNoAccountManagerCall(businessMapExtra, mca);
 
     const registerLength =
       mca_register_reward_token_tx.length +

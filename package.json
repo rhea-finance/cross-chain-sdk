@@ -1,6 +1,6 @@
 {
   "name": "@rhea-finance/cross-chain-sdk",
-  "version": "0.1.23",
+  "version": "0.1.24",
   "description": "Cross-chain lending SDK",
   "packageManager": "pnpm@10.33.4",
   "type": "module",
@@ -27,7 +27,7 @@
     "type-check": "tsc --noEmit",
     "test:batch-views-errors": "pnpm build && node scripts/batch-views-error-test.mjs",
     "test:near-rpc-failover": "pnpm build && node scripts/near-rpc-failover-test.mjs",
-    "test:mca-binding": "pnpm build && node scripts/mca-binding-test.mjs",
+    "test:wallet-binding": "pnpm build && node scripts/wallet-binding-test.mjs",
     "prettier:fix": "prettier --write \"src/**/*.{ts,tsx,js,jsx,json}\"",
     "prepublishOnly": "pnpm build"
   },

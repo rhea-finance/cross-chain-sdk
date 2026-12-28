@@ -238,6 +238,132 @@ export async function view_on_near({
   });
 }
 
+/** A NEAR RPC `query`, such as `view_account`, with the configured failover. */
+export async function query_on_near<T>(
+  params: Record<string, any>
+): Promise<T> {
+  return withNearRpcFailover((nodeUrl) =>
+    sendNearRpc<T>(nodeUrl, "query", params)
+  );
+}
+
+export interface INearTxStatus {
+  /** `error` when the transaction, or any receipt it led to, failed. */
+  status: "success" | "error" | "pending";
+  /** What the transaction's call returned, once it has succeeded. */
+  returnValue?: unknown;
+  error?: string;
+}
+
+interface INearExecutionOutcome {
+  outcome?: { status?: unknown };
+}
+
+function getNearFailure(status: unknown): unknown {
+  return status && typeof status === "object" && "Failure" in status
+    ? status.Failure
+    : undefined;
+}
+
+// From here on every receipt of the transaction has run.
+const EXECUTED_TX_STATUSES = ["EXECUTED_OPTIMISTIC", "EXECUTED", "FINAL"];
+
+/**
+ * A call's return value arrives as base64 JSON. `undefined` stands for both
+ * "returned nothing" and "not JSON", so compare against the exact value you
+ * expect instead of trusting that a transaction succeeded.
+ */
+export function decodeNearReturnValue(successValue: unknown): unknown {
+  if (typeof successValue !== "string" || !successValue) return undefined;
+  try {
+    return JSON.parse(Buffer.from(successValue, "base64").toString("utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The outcome of a transaction and what its call returned.
+ * `senderId` is the account that signed it, e.g. the relayer.
+ */
+export async function get_near_tx_status({
+  txHash,
+  senderId,
+}: {
+  txHash: string;
+  senderId: string;
+}): Promise<INearTxStatus> {
+  let lastError: string | undefined;
+  // A node that has not seen the transaction answers with an error, so each
+  // configured node is asked before the transaction counts as not found yet.
+  for (const nodeUrl of getNearNodeUrlAttempts(getNearNodeUrls())) {
+    try {
+      const res = await sendNearRpc<{
+        final_execution_status?: string;
+        status?: unknown;
+        transaction_outcome?: INearExecutionOutcome;
+        receipts_outcome?: INearExecutionOutcome[];
+      }>(nodeUrl, "tx", {
+        tx_hash: txHash,
+        sender_account_id: senderId,
+        wait_until: "NONE",
+      });
+      const outcome = res?.status;
+      // A call can answer normally after a call it made has failed, so the
+      // receipts are looked at too, not only the final answer.
+      const failure = [
+        outcome,
+        res?.transaction_outcome?.outcome?.status,
+        ...(res?.receipts_outcome || []).map(
+          (receipt) => receipt?.outcome?.status
+        ),
+      ]
+        .map(getNearFailure)
+        .find((found) => found !== undefined);
+      if (failure !== undefined)
+        return { status: "error", error: JSON.stringify(failure) };
+      if (
+        outcome &&
+        typeof outcome === "object" &&
+        "SuccessValue" in outcome &&
+        EXECUTED_TX_STATUSES.includes(res.final_execution_status || "")
+      )
+        return {
+          status: "success",
+          returnValue: decodeNearReturnValue(outcome.SuccessValue),
+        };
+      return { status: "pending" };
+    } catch (error) {
+      lastError = formatNearRpcError(nodeUrl, error);
+    }
+  }
+  return { status: "pending", error: lastError };
+}
+
+/**
+ * Asks for a transaction's outcome until it has one. Still `pending` after
+ * `maxAttempts` means it could not be read, not that it failed.
+ */
+export async function poll_near_tx_status({
+  txHash,
+  senderId,
+  intervalMs = 1000,
+  maxAttempts = 10,
+}: {
+  txHash: string;
+  senderId: string;
+  intervalMs?: number;
+  maxAttempts?: number;
+}): Promise<INearTxStatus> {
+  let result: INearTxStatus = { status: "pending" };
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (attempt) await new Promise((r) => setTimeout(r, intervalMs));
+    result = await get_near_tx_status({ txHash, senderId });
+    if (result.status !== "pending") return result;
+  }
+  return result;
+}
+
 export async function getAccountBalance(accountId: string) {
   return withNearRpcFailover(async (nodeUrl) => {
     const protocolConfig = await sendNearRpc<{

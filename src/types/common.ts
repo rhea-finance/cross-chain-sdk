@@ -78,21 +78,10 @@ export interface IIntentsQuote {
   };
 }
 
-/**
- * Why a quote was refused before it was requested: the recipient failed the
- * check of the wallets named in the recipient message.
- */
-export type IMcaBindingErrorCode =
-  | "MCA_BINDING_MISMATCH"
-  | "MCA_BINDING_UNVERIFIED"
-  | "MCA_WALLET_ALREADY_BOUND";
-
 export interface IIntentsQuoteResult {
   quoteStatus: "success" | "error";
   quoteSuccessResult?: IIntentsQuote;
   message?: string;
-  /** Set when the quote was refused by the recipient check, not by the API. */
-  errorCode?: IMcaBindingErrorCode;
   quoteFeeData?: {
     feeAmount: string;
     feeUsd: string;

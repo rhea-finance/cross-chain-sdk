@@ -9,6 +9,7 @@ import { config_near } from "../config/config";
 import { serializationObj, get_nonce_deadline } from "../utils/chainsUtil";
 import { TGas } from "../utils/chainsUtil";
 import { get_simple_withdraw_tx } from "./actionUtil/commonTx";
+import { assertNoAccountManagerCall } from "./actionUtil/businessGuard";
 
 export async function prepareBusinessDataOnAdjust({
   mca,
@@ -23,7 +24,8 @@ export async function prepareBusinessDataOnAdjust({
   mca: string;
   tokenId: string;
   config: IConfig;
-  simpleWithdrawData: ISimpleWithdraw;
+  /** Pays the relayer. Leave it out when a NEAR wallet sends the business. */
+  simpleWithdrawData?: ISimpleWithdraw | null;
   isIncreaseCollateral?: boolean;
   increaseAmountBurrow?: string;
   isDecreaseCollateral?: boolean;
@@ -100,5 +102,6 @@ export async function prepareBusinessDataOnAdjust({
     deadline,
     tx_requests: [...simple_withdraw_tx, ...adjust_tx],
   };
+  assertNoAccountManagerCall(businessMap, mca);
   return businessMap;
 }

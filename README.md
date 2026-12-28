@@ -125,14 +125,13 @@ import type { IChain, IWallet } from "@rhea-finance/cross-chain-sdk";
 
 // Get MCA by wallet - query multi-chain account based on logged-in wallet
 // Parameters:
-//   chain: Supported chain type: "evm", "solana", "btc", or "zcash"
+//   chain: Supported chain type: "evm", "solana", "btc", "zcash", or "near"
 //   identityKey: Unique identifier of the logged-in account on the specified chain
 //     - evm: Account ID (e.g., "0x1234...")
 //     - solana: Account ID (e.g., "ABC123...")
 //     - btc: Public key (e.g., "02abc123...")
 //     - zcash: Public identity key
-// Returns null when the wallet has no MCA. Throws when the lookup fails or when
-// the MCA does not list the wallet itself - see "Wallet binding checks" below.
+//     - near: Account ID (e.g., "alice.near")
 const mcaId: string | null = await getMcaByWallet({
   chain: "evm" as IChain,
   identityKey: "0x1234...",
@@ -161,90 +160,34 @@ const zcashDepositAddress: string = await getZcashCreateMcaDepositAddress("multi
 const zcashData = await getZcashResponseDataByAddress(address);
 ```
 
-### Wallet binding checks
+### Wallets of an MCA
 
-The Account Manager records which MCA a wallet belongs to, but the list an MCA
-keeps itself (`get_wallets`) is the one that is written only after the wallet's
-signature has been verified. The Account Manager can therefore name an MCA that
-the wallet does not control, and an MCA keeps the funds it receives for such a
-wallet. The SDK only trusts an MCA for a wallet when the MCA lists that wallet.
-
-`getMcaByWallet` has three outcomes, and they must be handled separately:
-
-```typescript
-import {
-  getMcaByWallet,
-  isMcaBindingMismatchError,
-} from "@rhea-finance/cross-chain-sdk";
-
-try {
-  const mcaId = await getMcaByWallet({ chain, identityKey });
-  if (mcaId) {
-    // The wallet has this MCA, and the MCA lists the wallet.
-  } else {
-    // The wallet has no MCA: it may create one.
-  }
-} catch (error) {
-  if (isMcaBindingMismatchError(error)) {
-    // error.mca does not list the wallet. Do not deposit to it, and do not
-    // offer to create an MCA or to bind this wallet. Warn the user.
-  } else {
-    // The lookup could not be completed. This is not "no MCA": retry.
-  }
-}
-```
-
-The quote functions (`intentsQuotation`, `getSupplyDepositData`,
-`fetchIntentsQuotation`, `fetchIntentsCreateOrder`) apply the same rule before
-a deposit address is requested. Whenever `customRecipientMsg` names wallets:
-
-- sent to an MCA (supply, repay), the MCA must list every one of them;
-- sent to the Account Manager (creating an MCA), none of them may have an MCA.
-
-A recipient that fails returns `quoteStatus: "error"` without a deposit
-address, and an `errorCode`:
-
-| `errorCode` | Meaning |
-| --- | --- |
-| `MCA_BINDING_MISMATCH` | The wallet is recorded under an MCA that does not list it. Warn the user; nothing should be sent. |
-| `MCA_WALLET_ALREADY_BOUND` | The wallet already has an MCA, so it cannot create another one. |
-| `MCA_BINDING_UNVERIFIED` | The wallets could not be read (RPC failure, or the recipient is not an MCA). Retry. |
+`getListWalletsByMca` returns the wallets the Account Manager has on record for
+an MCA. `getMcaWallets` returns the list the MCA keeps itself, and
+`isWalletListedByMca` checks one wallet against it. Use it for an MCA id that
+did not come from `getMcaByWallet`, such as the `mca_id` returned by
+`getZcashResponseDataByAddress`.
 
 ```typescript
 import {
   getMcaWallets,
   isWalletListedByMca,
-  assertWalletUnbound,
-  assertLendingRecipientAllowed,
   format_wallet,
 } from "@rhea-finance/cross-chain-sdk";
 
-const w = format_wallet({ chain, identityKey });
-
-// The wallets an MCA lists itself
 const ownWallets = await getMcaWallets(mcaId);
 
-// Whether an MCA lists a wallet. Check any MCA id that did not come from
-// getMcaByWallet in this session before using it: a cached id, or the mca_id
-// returned by getZcashResponseDataByAddress.
-const listed: boolean = await isWalletListedByMca({ mca: mcaId, wallet: w });
-
-// Throws unless the wallet has no MCA yet. Run it before asking the user to
-// sign for creating an MCA or for being added to one.
-await assertWalletUnbound(w);
-
-// The check the quote functions run. Call it yourself before a transfer that
-// does not go through a quote, such as an ft_transfer_call made on NEAR.
-await assertLendingRecipientAllowed({ recipient: mcaId, customRecipientMsg });
+const listed: boolean = await isWalletListedByMca({
+  mca: mcaId,
+  wallet: format_wallet({ chain, identityKey }),
+});
 ```
 
 ## Operations
 
 ### Create Multi-chain Account (MCA)
 
-The following steps describe how to create a multi-chain account. Every wallet
-in the list must have no MCA yet: the quote in step 5 is refused otherwise
-(see [Wallet binding checks](#wallet-binding-checks)).
+The following steps describe how to create a multi-chain account:
 
 ```typescript
 import type {
@@ -364,10 +307,6 @@ const data: IDataByAddressResponse | undefined =
 
 ### Cross-chain Supply
 
-The quote is refused, and no deposit address returned, unless `recipient` lists
-the wallet in `customRecipientMsg` (see
-[Wallet binding checks](#wallet-binding-checks)). The same holds for repay.
-
 ```typescript
 import {
   getSupplyCustomRecipientMsg,
@@ -420,8 +359,6 @@ const result = await getSupplyDepositData({
 });
 
 // Transfer to depositAddress to complete Supply
-// When recipient does not list the wallet, result.quoteStatus is "error",
-// result.errorCode says why and result.depositAddress is empty.
 const depositAddress = result.depositAddress;
 // result also contains quoteResult's full quote data
 
@@ -461,6 +398,7 @@ const depositAddress = quoteResult.quoteSuccessResult?.quote?.depositAddress;
 ```typescript
 // Get simple withdraw data
 // simpleWithdrawData: Extract a portion of assets from user's lending assets to pay the relayer
+// Leave it out when a NEAR wallet sends the business itself (see "Operate an MCA from a NEAR Wallet")
 // User pays relayer's gas fees and NEAR required for registration
 // Parameters:
 //   nearStorageAmount: NEAR storage amount
@@ -595,7 +533,57 @@ if (relayer_result?.code == 0) {
 }
 ```
 
+### Upgrade MCA
+
+An MCA created before the Account Manager was upgraded runs older code. It has
+to be upgraded before a wallet can be added to it.
+
+```typescript
+import {
+  isMcaUpgradeRequired,
+  prepareBusinessDataOnUpgradeMca,
+} from "@rhea-finance/cross-chain-sdk";
+
+// True when the MCA runs older code than the Account Manager deploys now
+const needsUpgrade: boolean = await isMcaUpgradeRequired(mca);
+
+if (needsUpgrade) {
+  // Parameters:
+  //   mca: Multi-chain account ID
+  //   gas_token_id: Token ID for gas payment
+  //   gas_token_amount: Amount of gas token
+  const businessMap = await prepareBusinessDataOnUpgradeMca({
+    mca: "rhea00000x.multica.near",
+    gas_token_id: "usdt.tether-token.near",
+    gas_token_amount: "1000000",
+  });
+
+  // Sign the business data with a wallet of the MCA and submit it to the
+  // relayer, as for any other business
+  const signedBusiness = await sign_message({
+    chain,
+    message: serializationObj(businessMap),
+  });
+  const result = await submitSignedTransactionToRelayer({
+    mca,
+    w: format_wallet({ chain, identityKey }),
+    signedBusiness,
+    business: businessMap,
+  });
+}
+```
+
 ### Add Wallet to MCA
+
+For an EVM, Solana, Bitcoin or Zcash wallet. A NEAR wallet is added another way,
+see [Add NEAR Wallet to MCA](#add-near-wallet-to-mca).
+
+The MCA has to run the latest code first (see [Upgrade MCA](#upgrade-mca)).
+
+A successful transaction is not yet a binding. The Account Manager confirms the
+new wallet, and when that fails it rolls the binding back while the transaction
+still succeeds. Only treat the wallet as added when `confirmAddWalletResult`
+reports `bound`.
 
 ```typescript
 // Step 1: the new wallet to add
@@ -616,8 +604,6 @@ const signature_new_wallet = await sign_message({
 });
 
 // Step 3: Prepare add wallet business data
-// Throws when the new wallet already has an MCA, or is recorded under one it
-// does not control (see "Wallet binding checks").
 // Parameters:
 //   mca: Multi-chain account ID
 //   w: Wallet to add (formatted using format_wallet)
@@ -660,9 +646,241 @@ if (relayer_result?.code == 0) {
     relayer_result.data,
     2000
   );
-  console.log("Transaction status:", status);
   console.log("Transaction hash:", tx_hash);
+
+  // Step 5: Check that the wallet was really bound
+  if (status == "success") {
+    const result = await confirmAddWalletResult({
+      mca,
+      w: add_w,
+      tx_hash,
+      business: businessMap,
+    });
+    // result.outcome:
+    //   "bound"       - the wallet is on the account (result.status is "success")
+    //   "rolled_back" - the Account Manager did not confirm the wallet. The gas
+    //                   payment was still taken. Build a new business to retry.
+    //   "unknown"     - the result could not be read. Check the wallets of the
+    //                   account with getListWalletsByMca before retrying.
+    console.log("Add wallet outcome:", result.outcome, result.message);
+  }
 }
+```
+
+`submitSignedTransactionToRelayer` runs this check itself for a business that
+adds a wallet: its `status` is only `"success"` when the wallet is bound, and
+`addWalletOutcome` carries the outcome.
+
+### Add NEAR Wallet to MCA
+
+A NEAR wallet is not added with `prepareBusinessDataOnAddWallet`. A wallet that
+is already on the MCA signs a request, and the NEAR account being added sends
+it to the Account Manager in a transaction of its own. The SDK builds that
+transaction; sending it is up to you.
+
+The MCA has to run the latest code first (see [Upgrade MCA](#upgrade-mca)).
+
+```typescript
+import {
+  prepareNearAddingRequest,
+  getNearAddingTransaction,
+  confirmAddWalletResult,
+  format_wallet,
+  serializationObj,
+} from "@rhea-finance/cross-chain-sdk";
+
+const nearAccountId = "alice.near";
+
+// Step 1: Prepare the request
+// Parameters:
+//   mca: Multi-chain account ID
+//   near_account_id: The NEAR account to add
+const request = await prepareNearAddingRequest({
+  mca,
+  near_account_id: nearAccountId,
+});
+
+// Step 2: Sign the request with a wallet that is already on the MCA
+// Signing content: the serialized request, exactly as returned
+const signerWallet = { chain: "xxx", identityKey };
+const signer_w = format_wallet({
+  chain: signerWallet.chain,
+  identityKey: signerWallet.identityKey,
+});
+const signer_signature = await sign_message({
+  chain: signerWallet.chain,
+  message: serializationObj(request),
+});
+
+// Step 3: Build the transaction
+// tx: { receiverId, methodName, args, gas, deposit }
+//   receiverId: the Account Manager, not the MCA
+//   methodName: "execute_near_adding"
+//   gas: in gas units
+//   deposit: "1" (yoctoNEAR), required as it is
+const tx = getNearAddingTransaction({
+  request,
+  signer_wallet: signer_w,
+  signer_signature,
+});
+
+// Step 4: Send it from the NEAR account being added, with your own NEAR wallet.
+// For example with a wallet selector:
+const outcome = await nearWallet.signAndSendTransaction({
+  receiverId: tx.receiverId,
+  actions: [
+    {
+      type: "FunctionCall",
+      params: {
+        methodName: tx.methodName,
+        args: tx.args,
+        gas: tx.gas,
+        deposit: tx.deposit,
+      },
+    },
+  ],
+});
+
+// Step 5: Check that the wallet was really bound
+// The call returns a boolean. Only true is a binding: false means the
+// confirmation failed and the binding was rolled back, even though the
+// transaction succeeded.
+const result = await confirmAddWalletResult({
+  mca,
+  w: format_wallet({ chain: "near", identityKey: nearAccountId }),
+  tx_hash: outcome.transaction.hash,
+  senderId: nearAccountId,
+});
+// result.outcome: "bound" | "rolled_back" | "unknown"
+```
+
+When your wallet already returns the outcome of the transaction, the boolean
+can be read from it directly:
+
+```typescript
+import {
+  decodeNearReturnValue,
+  readAddWalletReturn,
+} from "@rhea-finance/cross-chain-sdk";
+
+// "bound" | "rolled_back" | "unknown"
+const addWalletOutcome = readAddWalletReturn(
+  decodeNearReturnValue(outcome.status.SuccessValue)
+);
+```
+
+### Operate an MCA from a NEAR Wallet
+
+A NEAR wallet of an MCA does not go through the relayer. It sends the business
+to the MCA itself, in an `exec` call, and pays for the transaction. Nothing is
+signed apart from the transaction. The SDK builds that transaction; sending it
+is up to you.
+
+Build the business as for any other wallet, but without the relayer's fee:
+leave `simpleWithdrawData`, or `gas_token_id` and `gas_token_amount`, out of the
+`prepareBusinessDataOn*` call.
+
+```typescript
+import {
+  prepareBusinessDataOnClaim,
+  getNearExecTransaction,
+  poll_near_tx_status,
+} from "@rhea-finance/cross-chain-sdk";
+
+const nearAccountId = "alice.near";
+
+// Step 1: Prepare the business, without the relayer's fee
+const businessMap = await prepareBusinessDataOnClaim({ mca });
+
+// Step 2: Build the transaction
+// Parameters:
+//   mca: Multi-chain account ID
+//   near_account_id: The NEAR wallet of the MCA that sends the business
+//   business: The business to run
+//   attach_deposit (optional): NEAR, in yoctoNEAR, sent along for what the
+//     business spends, such as a storage deposit. It does what attach_deposit
+//     does in a relayed request. Defaults to "0": the MCA's own NEAR is spent.
+// tx: { receiverId, methodName, args, gas, deposit }
+//   receiverId: the MCA
+//   methodName: "exec"
+const tx = getNearExecTransaction({
+  mca,
+  near_account_id: nearAccountId,
+  business: businessMap,
+});
+
+// Step 3: Send it from the NEAR wallet, as in step 4 of "Add NEAR Wallet to MCA"
+const outcome = await nearWallet.signAndSendTransaction({
+  receiverId: tx.receiverId,
+  actions: [
+    {
+      type: "FunctionCall",
+      params: {
+        methodName: tx.methodName,
+        args: tx.args,
+        gas: tx.gas,
+        deposit: tx.deposit,
+      },
+    },
+  ],
+});
+
+// Step 4: Read the result
+// status: "success" | "error" | "pending"
+//   "error" when the transaction, or any call it led to, failed. The requests
+//   that ran before the failing one stay applied, so check the account before
+//   sending the business again.
+const { status, error } = await poll_near_tx_status({
+  txHash: outcome.transaction.hash,
+  senderId: nearAccountId,
+});
+```
+
+A business that pays a storage deposit, such as a borrow or a withdraw, can
+carry the NEAR for it:
+
+```typescript
+const { businessMap } = await prepareBusinessDataOnBorrow({
+  mca,
+  recipient,
+  tokenId,
+  originAsset,
+  destinationAsset,
+  amountBurrow,
+  amountToken,
+  config,
+  // no simpleWithdrawData
+});
+const tx = getNearExecTransaction({
+  mca,
+  near_account_id: nearAccountId,
+  business: businessMap,
+  attach_deposit: NDeposit(TOKEN_STORAGE_DEPOSIT_READ),
+});
+```
+
+Adding a wallet from a NEAR wallet works the same way, and the wallet is only
+added when `confirmAddWalletResult` reports `bound`:
+
+```typescript
+const businessMap = await prepareBusinessDataOnAddWallet({
+  mca,
+  w: add_w,
+  signature_w: signature,
+});
+const tx = getNearExecTransaction({
+  mca,
+  near_account_id: nearAccountId,
+  business: businessMap,
+});
+// ...send it, then:
+const result = await confirmAddWalletResult({
+  mca,
+  w: add_w,
+  tx_hash: outcome.transaction.hash,
+  business: businessMap,
+  senderId: nearAccountId,
+});
 ```
 
 ### Remove Wallet from MCA
@@ -1197,12 +1415,13 @@ if (
 ### Views
 
 - `batchViews` - Batch query views (account, assets, config, etc.)
-- `getMcaByWallet` - Get the MCA of a wallet, verified against the MCA's own wallet list
+- `getMcaByWallet` - Get the MCA of a wallet
 - `getMcaWallets` - Get the wallets an MCA lists itself
 - `getListWalletsByMca` - Get the wallets the Account Manager has on record for an MCA
 - `isWalletListedByMca` - Check whether an MCA lists a wallet
-- `assertWalletUnbound` - Require that a wallet has no MCA yet
-- `assertLendingRecipientAllowed` - Require that a recipient may be used with the wallets in a recipient message
+- `isMcaUpgradeRequired` - Check whether an MCA has to be upgraded before a wallet can be added
+- `getLatestMcaWasmCodeHash` - Get the code hash the Account Manager deploys MCAs with
+- `getMcaContractHash` - Get the hash of the code an MCA runs
 - `getAssets` - Get asset list
 - `getPrices` - Get price information
 - `getBalance` - Get balance
@@ -1248,6 +1467,11 @@ if (
 **Account Management**
 - `prepareBusinessDataOnAddWallet` - Prepare add wallet business data
 - `prepareBusinessDataOnRemoveWallet` - Prepare remove wallet business data
+- `prepareBusinessDataOnUpgradeMca` - Prepare upgrade MCA business data
+- `prepareNearAddingRequest` - Prepare the request a wallet of the MCA signs to add a NEAR wallet
+- `getNearAddingTransaction` - Build the `execute_near_adding` transaction for the NEAR account being added to send. Returns `{ receiverId, methodName, args, gas, deposit }`
+- `getNearExecTransaction` - Build the `exec` transaction that runs a business on an MCA for a NEAR wallet of that MCA to send. Returns `{ receiverId, methodName, args, gas, deposit }`
+- `confirmAddWalletResult` - Check whether an add wallet request really bound the wallet. Returns `{ status, outcome, message }` with `outcome` `"bound"`, `"rolled_back"` or `"unknown"`
 - `prepareBusinessDataOnClaim` - Prepare claim rewards business data
 - `prepareBusinessDataOnWithdrawRewards` - Prepare cross-chain withdraw rewards business data
 
@@ -1267,10 +1491,13 @@ if (
 - `pollingTransactionStatus` - Poll transaction status
 - `postMultichainLendingRequests` - Submit multi-chain lending request
 - `pollingRelayerTransactionResult` - Poll relayer transaction result
+- `submitSignedTransactionToRelayer` - Submit a signed business to the relayer and wait for its result
+- `assertNoAccountManagerCall` - Refuse a business holding a FunctionCall addressed to the Account Manager. The MCA rejects such a call and stops the rest of the business, while the requests before it stay applied. The `prepareBusinessDataOn...` functions and `submitSignedTransactionToRelayer` run this check; call it before signing a business you built yourself
 
 ### Chain Interaction
 
 - `view_on_near` - Call NEAR contract view method
+- `get_near_tx_status` / `poll_near_tx_status` - Get the outcome of a NEAR transaction and what its call returned. The outcome is `error` when the transaction, or any call it led to, failed
 - `getAccountBalance` - Get NEAR account balance
 
 ### Chain Configuration
@@ -1323,14 +1550,15 @@ Notes:
 
 ```typescript
 // Chain type
-type IChain = "evm" | "solana" | "btc" | "zcash";
+type IChain = "evm" | "solana" | "btc" | "zcash" | "near";
 
 // Wallet type
 type IWallet =
   | { EVM: string }
   | { Solana: string }
   | { Bitcoin: string }
-  | { Zcash: string };
+  | { Zcash: string }
+  | { Near: string };
 
 ```
 

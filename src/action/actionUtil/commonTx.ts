@@ -5,11 +5,17 @@ import { serializationObj, TGas, NDeposit } from "../../utils/chainsUtil";
 import { view_on_near } from "../../chains/near";
 import { findPath } from "../../view/centralized_api";
 
+/**
+ * The request that pays the relayer out of the account's supplied assets.
+ * Empty without `simpleWithdrawData`: a business a NEAR wallet sends itself
+ * (see `getNearExecTransaction`) has no relayer to pay.
+ */
 export function get_simple_withdraw_tx({
   simpleWithdrawData,
 }: {
-  simpleWithdrawData: ISimpleWithdraw;
+  simpleWithdrawData?: ISimpleWithdraw | null;
 }) {
+  if (!simpleWithdrawData) return [];
   return [
     {
       FunctionCall: {
@@ -27,6 +33,33 @@ export function get_simple_withdraw_tx({
             deposit: "1",
           },
         ],
+      },
+    },
+  ];
+}
+
+/**
+ * The request that pays the relayer in `gas_token_id`. Empty without a gas
+ * token: a business a NEAR wallet sends itself (see `getNearExecTransaction`)
+ * has no relayer to pay.
+ */
+export function get_gas_payment_tx({
+  gas_token_id,
+  gas_token_amount,
+}: {
+  gas_token_id?: string;
+  gas_token_amount?: string;
+}) {
+  if (!gas_token_id && !gas_token_amount) return [];
+  if (!gas_token_id || !gas_token_amount)
+    throw new Error(
+      "gas_token_id and gas_token_amount have to be given together"
+    );
+  return [
+    {
+      GasPayment: {
+        token_id: gas_token_id,
+        amount: gas_token_amount,
       },
     },
   ];

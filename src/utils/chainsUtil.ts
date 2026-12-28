@@ -19,6 +19,8 @@ export function format_wallet({
     w = { Bitcoin: identityKey };
   } else if (chain == "zcash") {
     w = { Zcash: identityKey };
+  } else if (chain == "near") {
+    w = { Near: identityKey };
   }
   return w;
 }

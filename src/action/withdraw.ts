@@ -17,6 +17,7 @@ import {
   query_account_register_token_tx,
   query_intents_tansfer_txs,
 } from "./actionUtil/commonTx";
+import { assertNoAccountManagerCall } from "./actionUtil/businessGuard";
 
 export async function prepareBusinessDataOnWithdraw({
   mca,
@@ -39,7 +40,8 @@ export async function prepareBusinessDataOnWithdraw({
   amountBurrow: string;
   amountToken: string;
   config: IConfig;
-  simpleWithdrawData: ISimpleWithdraw;
+  /** Pays the relayer. Leave it out when a NEAR wallet sends the business. */
+  simpleWithdrawData?: ISimpleWithdraw | null;
   isDecrease: boolean;
   decreaseCollateralAmount: string;
 }) {
@@ -140,6 +142,7 @@ export async function prepareBusinessDataOnWithdraw({
       ...intents_tansfer_txs,
     ],
   };
+  assertNoAccountManagerCall(businessMap, mca);
   return {
     businessMap,
     quoteResult,

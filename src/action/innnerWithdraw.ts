@@ -3,10 +3,12 @@ import { IBusiness } from "../types/index";
 import { get_nonce_deadline } from "../utils/chainsUtil";
 import { intentsQuotation } from "./actionUtil/commonAction";
 import {
+  get_gas_payment_tx,
   query_intents_tansfer_txs,
   swap_tx_query,
   query_account_register_token_tx,
 } from "./actionUtil/commonTx";
+import { assertNoAccountManagerCall } from "./actionUtil/businessGuard";
 
 export async function prepareBusinessDataOninnerWithdraw({
   mca,
@@ -26,8 +28,9 @@ export async function prepareBusinessDataOninnerWithdraw({
   originAsset: string;
   destinationAsset: string;
   amountToken: string;
-  gas_token_id: string;
-  gas_token_amount: string;
+  /** Pays the relayer. Leave both out when a NEAR wallet sends the business. */
+  gas_token_id?: string;
+  gas_token_amount?: string;
   swapTokenId?: string;
   swapAmountToken?: string;
 }) {
@@ -79,17 +82,13 @@ export async function prepareBusinessDataOninnerWithdraw({
     nonce,
     deadline,
     tx_requests: [
-      {
-        GasPayment: {
-          token_id: gas_token_id,
-          amount: gas_token_amount,
-        },
-      },
+      ...get_gas_payment_tx({ gas_token_id, gas_token_amount }),
       ...register_receive_token_tx,
       ...swap_txs,
       ...intents_tansfer_txs,
     ],
   };
+  assertNoAccountManagerCall(businessMap, mca);
   return {
     businessMap,
     quoteResult,

@@ -1,4 +1,4 @@
-import { IWallet, IBusiness } from "../../types/index";
+import { IWallet, IBusiness, IStatus } from "../../types/index";
 import { NDeposit } from "../../utils/chainsUtil";
 import {
   fetchIntentsQuotation,
@@ -6,16 +6,13 @@ import {
   pollingRelayerTransactionResult,
 } from "../../view";
 import { TOKEN_STORAGE_DEPOSIT_READ } from "../../config/constantConfig";
+import { assertNoAccountManagerCall } from "./businessGuard";
+import {
+  AddWalletOutcome,
+  confirmAddWalletResult,
+  getAddedWallet,
+} from "../addWalletResult";
 
-/**
- * Asks for a quote and, unless `dry`, a deposit address.
- *
- * When `customRecipientMsg` names wallets (supply, repay, creating an MCA),
- * `recipient` is checked first: an MCA must list those wallets itself, and the
- * Account Manager only accepts wallets that have no MCA yet. A recipient that
- * fails returns `quoteStatus: "error"` with an `errorCode` and no deposit
- * address. See `assertLendingRecipientAllowed`.
- */
 export async function intentsQuotation({
   originAsset,
   destinationAsset,
@@ -54,6 +51,17 @@ export async function intentsQuotation({
   return res_quote;
 }
 
+/**
+ * Hands a signed business to the relayer and waits for its result.
+ *
+ * A business holding a FunctionCall addressed to the Account Manager is
+ * refused before it is sent (see `assertNoAccountManagerCall`).
+ *
+ * For a business that adds a wallet, `status` is only `success` once the
+ * binding itself is established, and `addWalletOutcome` says what happened:
+ * the transaction can succeed while the Account Manager rolls the binding
+ * back (see `confirmAddWalletResult`).
+ */
 export async function submitSignedTransactionToRelayer({
   mca,
   w,
@@ -68,8 +76,14 @@ export async function submitSignedTransactionToRelayer({
   business: IBusiness;
   reportData?: string;
   pollingInterval?: number;
-}) {
+}): Promise<{
+  status: IStatus;
+  tx_hash?: string;
+  message?: string;
+  addWalletOutcome?: AddWalletOutcome;
+}> {
   try {
+    assertNoAccountManagerCall(business, mca);
     const relayer_result = await postMultichainLendingRequests({
       mca_id: mca,
       wallet: JSON.stringify(w),
@@ -88,6 +102,21 @@ export async function submitSignedTransactionToRelayer({
         relayer_result.data,
         pollingInterval || 2000
       );
+      const addedWallet = getAddedWallet(business);
+      if (status == "success" && addedWallet) {
+        const settled = await confirmAddWalletResult({
+          mca,
+          w: addedWallet,
+          tx_hash,
+          business,
+        });
+        return {
+          status: settled.status,
+          tx_hash,
+          message: settled.message,
+          addWalletOutcome: settled.outcome,
+        };
+      }
       return {
         status,
         tx_hash,
